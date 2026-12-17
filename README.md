@@ -58,12 +58,3 @@ pred = reg.predict(X_test)
 ## Как пельмень лепит аппроксимацию
 
 ![Approximation gallery](figures/approx_gallery.png)
-
-![Step and outliers](figures/step_and_outliers.png)
-
-## Что внутри
-
-- строго CPWL-деревья на симплициальной интерполяции Фрейденталя–Куна;
-- общие гейты для multiclass + K-векторные листья;
-- опциональные GPU-ядра, bagging, сплайновый base и robust-лоссы;
-- `PelmeniClassifier` и `PelmeniRegressor` — раздельные, как пельмени в кастрюле.
