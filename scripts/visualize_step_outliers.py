@@ -20,7 +20,7 @@ y = (x > thr).astype(float) + rng.normal(0, 0.005, n)
 xg = np.linspace(-2, 2, 800); fstep = (xg > thr).astype(float)
 preds = {}
 for lam in [10.0, 1.0, 0.0]:
-    m = fit(x, y, n_estimators=4, lam=lam)
+    m = fit(x, y, n_estimators=4, lam=lam, learning_rate=0.25)
     preds[lam] = m.predict(xg[:, None])
 
 n2 = 110

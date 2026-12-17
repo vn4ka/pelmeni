@@ -122,14 +122,10 @@ def figure_polynomial_2d():
 
 
 def partial_dependence_slice(model, X, feature, grid_vals, fill="median"):
-    base = X.copy()
-    if fill == "median":
-        base[:] = np.median(X, axis=0)
-    out = []
-    for v in grid_vals:
-        B = base.copy(); B[:, feature] = v
-        out.append(model.predict(B))
-    return np.asarray(out)
+    base = np.median(X, axis=0) if fill == "median" else np.mean(X, axis=0)
+    B = np.tile(base, (len(grid_vals), 1))
+    B[:, feature] = grid_vals
+    return np.asarray(model.predict(B))
 
 
 def figure_real_airfoil():
@@ -170,7 +166,7 @@ def figure_real_airfoil():
                 xs.append(0.5 * (a + b)); ys.append(y[mask].mean())
         ax.plot(xs, ys, "o--", color="black", ms=4, lw=1.1, label="средние по корзинам (данные)")
         ax.set_xlabel(feats[fi]); ax.set_ylabel("pressure")
-        ax.set_title(f"Реальные данные: частичная зависимость от {name}")
+        ax.set_title(f"Partial dependence: {name}", fontsize=10)
         ax.grid(alpha=0.25); ax.legend(fontsize=7)
     fig.suptitle("Pelmeni на реальных данных: Airfoil Self-Noise (5 признаков, 1503 объекта)", fontsize=12)
     fig.tight_layout(rect=[0, 0, 1, 0.93])
