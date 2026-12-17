@@ -1,0 +1,12 @@
+notes/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+catboost_info/
+results/
+results_old/
+results_v2/
