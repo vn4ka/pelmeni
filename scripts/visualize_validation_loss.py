@@ -1,8 +1,9 @@
-'Validation-loss trajectories for Pelmeni and every baseline.'
+'Cross-validated loss trajectories for Pelmeni and every baseline.'
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 import warnings
@@ -24,14 +25,15 @@ from sklearn.ensemble import (
 )
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import log_loss
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, SVR
 
-from pelmeni.datasets import DISPLAY_NAMES, load_dataset
+from pelmeni.benchmark import _linear_only
 from pelmeni.classifier import PelmeniClassifier
+from pelmeni.datasets import DISPLAY_NAMES, load_dataset
 from pelmeni.regressor import PelmeniRegressor
 
 warnings.filterwarnings("ignore")
@@ -90,8 +92,11 @@ WIDTHS = {
 }
 
 STEPS = 500
+STRIDE = 10
+GRID = np.arange(0, STEPS + 1, STRIDE, dtype=int)
 TREES = 300
 STATIC_CAP = 4000
+SEED = 42
 
 
 def score_one(task, y, pred):
@@ -117,176 +122,284 @@ def curve_metric(task, y, preds):
     return -np.log(true).mean(axis=1)
 
 
-def split_fixed(ds):
-    strat = ds.y if ds.task == "classification" else None
-    Xtrv, _, ytrv, _ = train_test_split(ds.X, ds.y, test_size=0.2,
-                                         random_state=0, stratify=strat)
-    strat2 = ytrv if ds.task == "classification" else None
-    Xtr, Xval, ytr, yval = train_test_split(Xtrv, ytrv, test_size=0.2,
-                                             random_state=7, stratify=strat2)
-    return Xtr, Xval, ytr, yval
-
-
-def pelmeni_curve(ds, Xtr, ytr, Xval, yval):
-    cfg = dict(
-        tree_type="simplex", max_depth=5, learning_rate=0.08, lam=0.5,
-        h_init=0.08, n_outer=1, n_inner=4, lr_gate=0.05, n_candidates=1,
-        subsample=0.9, colsample_bytree=0.7, max_bins=128,
-        n_estimators=STEPS, early_stopping_rounds=None, calibrate=False,
-        random_state=0,
-    )
-    Cls = PelmeniClassifier if ds.task == "classification" else PelmeniRegressor
-    m = Cls(**cfg).fit(Xtr, ytr, eval_set=(Xval, yval))
-    val = np.asarray(m.history_["val"], float)
+def initial_loss(ds, ytr, yte):
     if ds.task == "regression":
-        val = np.sqrt(val)
-    return val
+        return score_one(ds.task, yte, np.full(len(yte), float(np.mean(ytr))))
+    K = int(ds.n_classes)
+    pri = np.bincount(np.asarray(ytr, int), minlength=K).astype(float)
+    pri = np.clip(pri / max(pri.sum(), 1.0), 1e-15, 1.0)
+    return score_one(ds.task, yte, np.tile(pri, (len(yte), 1)))
 
 
-def boosting_curves(ds, Xtr, ytr, Xval, yval):
-    out = {}
-    try:
+def predict_model(model, ds, X):
+    if ds.task == "regression":
+        return model.predict(X)
+    return model.predict_proba(X)
+
+
+class _LinearPathModel:
+    def __init__(self, models, ds):
+        self.models = models
+        self.ds = ds
+
+    def predict(self, X):
+        if self.ds.task == "regression":
+            return np.mean([m.predict(X) for m in self.models], axis=0)
+        P = np.mean([m.predict_proba(X) for m in self.models], axis=0)
+        if self.ds.n_classes == 2:
+            return P[:, 1]
+        return P
+
+    def predict_proba(self, X):
+        return np.mean([m.predict_proba(X) for m in self.models], axis=0)
+
+
+def make_linear_path(ds, Xfit, yfit, Xval, yval, cfg, seed):
+    models = []
+    for alpha in cfg["alphas"]:
+        c = _linear_only(float(alpha), ds.task)
+        c.update(tree_type="simplex", random_state=seed)
+        if ds.task == "classification":
+            c.setdefault("val_smoothing", 0.02 if ds.n_classes == 2 else 0.0)
+        Cls = PelmeniClassifier if ds.task == "classification" else PelmeniRegressor
+        models.append(Cls(**c).fit(Xfit, yfit, eval_set=(Xval, yval)))
+    return _LinearPathModel(models, ds)
+
+
+def fold_data(ds, fold):
+    folds = 5 if len(ds.y) < 1700 else 3
+    if ds.task == "classification":
+        sp = StratifiedKFold(n_splits=folds, shuffle=True, random_state=SEED)
+    else:
+        sp = KFold(n_splits=folds, shuffle=True, random_state=SEED)
+    tr, te = list(sp.split(ds.X, ds.y))[fold]
+    Xtr, Xte, ytr, yte = ds.X[tr], ds.X[te], ds.y[tr], ds.y[te]
+    strat = ytr if ds.task == "classification" else None
+    _, Xin, _, yin = train_test_split(
+        Xtr, ytr, test_size=0.18, random_state=SEED + fold * 17 + 100,
+        stratify=strat)
+    return Xtr, Xte, ytr, yte, Xin, yin
+
+
+def pelmeni_fold_curve(ds, Xtr, Xte, ytr, yte, Xin, yin, entry, fold):
+    cfg = dict(entry["params"])
+    if cfg.get("linear_path"):
+        model = make_linear_path(ds, Xtr, ytr, Xin, yin, cfg, SEED + fold)
+        val = score_one(ds.task, yte, predict_model(model, ds, Xte))
+        return np.full(len(GRID), val)
+    best_iter = int(entry["best_iter"])
+    stop = best_iter if 0 < best_iter <= STEPS else None
+    fit_n = stop if stop is not None else STEPS
+    cfg["n_estimators"] = int(fit_n)
+    cfg["early_stopping_rounds"] = None
+    Cls = PelmeniClassifier if ds.task == "classification" else PelmeniRegressor
+    model = Cls(**cfg).fit(Xtr, ytr, eval_set=(Xin, yin))
+    vals = {0: initial_loss(ds, ytr, yte)}
+    if ds.task == "regression":
+        gen = model.staged_predict(Xte, step=STRIDE)
+        for m, pred in gen:
+            vals[int(m)] = score_one(ds.task, yte, pred)
+    else:
+        gen = model.staged_predict_proba(Xte, step=STRIDE)
+        for m, pred in gen:
+            vals[int(m)] = score_one(ds.task, yte, pred)
+    last_key = max(vals)
+    stop_val = vals[last_key]
+    out = []
+    for t in GRID:
+        if stop is not None and t >= stop:
+            out.append(stop_val)
+        else:
+            out.append(vals[int(t)])
+    return np.asarray(out, float)
+
+
+def init_constant(ds, ytr, yte):
+    if ds.task == "regression":
+        return np.full(len(yte), float(np.mean(ytr)))
+    K = int(ds.n_classes)
+    pri = np.bincount(np.asarray(ytr, int), minlength=K).astype(float)
+    pri = pri / max(pri.sum(), 1.0)
+    return np.tile(pri, (len(yte), 1))
+
+
+def baseline_curve(ds, name, Xtr, Xte, ytr, yte, best_iter):
+    best_iter = int(best_iter) + 1
+    stop = best_iter if 0 < best_iter <= STEPS else None
+    fit_n = stop if stop is not None else STEPS
+    y0 = initial_loss(ds, ytr, yte)
+    vals = {0: y0}
+    if name == "CatBoost":
         from catboost import CatBoostClassifier, CatBoostRegressor
+        common = dict(iterations=int(fit_n), learning_rate=0.05, depth=6,
+                      random_seed=SEED, verbose=0, thread_count=1,
+                      allow_writing_files=False)
         if ds.task == "regression":
-            m = CatBoostRegressor(iterations=STEPS, learning_rate=0.05, depth=6,
-                                  loss_function="RMSE", random_seed=0, verbose=0,
-                                  thread_count=1, allow_writing_files=False)
-            m.fit(Xtr, ytr, eval_set=(Xval, yval))
-            out["CatBoost"] = m.get_evals_result()["validation"]["RMSE"]
+            model = CatBoostRegressor(loss_function="RMSE", **common).fit(Xtr, ytr)
+            get = lambda t: model.predict(Xte, ntree_end=t)
         else:
             lf = "Logloss" if ds.n_classes == 2 else "MultiClass"
-            m = CatBoostClassifier(iterations=STEPS, learning_rate=0.05, depth=6,
-                                   loss_function=lf, random_seed=0, verbose=0,
-                                   thread_count=1, allow_writing_files=False)
-            m.fit(Xtr, ytr, eval_set=(Xval, yval))
-            ev = m.get_evals_result()["validation"]
-            out["CatBoost"] = ev[next(iter(ev))]
-    except Exception as exc:
-        print(f"  CatBoost failed: {exc}", flush=True)
-
-    try:
+            model = CatBoostClassifier(loss_function=lf, **common).fit(Xtr, ytr)
+            get = lambda t: model.predict_proba(Xte, ntree_end=t)
+    elif name == "LightGBM":
         import lightgbm as lgb
-        common = dict(n_estimators=STEPS, learning_rate=0.05, num_leaves=31,
+        common = dict(n_estimators=int(fit_n), learning_rate=0.05, num_leaves=31,
                       min_child_samples=20, subsample=0.9, subsample_freq=1,
-                      colsample_bytree=0.8, random_state=0, n_jobs=1, verbose=-1)
+                      colsample_bytree=0.8, random_state=SEED, n_jobs=1, verbose=-1)
         if ds.task == "regression":
-            m = lgb.LGBMRegressor(metric="rmse", **common).fit(
-                Xtr, ytr, eval_set=[(Xval, yval)])
+            model = lgb.LGBMRegressor(**common).fit(Xtr, ytr)
+            get = lambda t: model.predict(Xte, num_iteration=t)
         elif ds.n_classes == 2:
-            m = lgb.LGBMClassifier(metric="binary_logloss", **common).fit(
-                Xtr, ytr, eval_set=[(Xval, yval)])
+            model = lgb.LGBMClassifier(**common).fit(Xtr, ytr)
+            get = lambda t: model.predict_proba(Xte, num_iteration=t)
         else:
-            m = lgb.LGBMClassifier(metric="multi_logloss", **common).fit(
-                Xtr, ytr, eval_set=[(Xval, yval)])
-        ev = m.evals_result_["valid_0"]
-        out["LightGBM"] = ev[next(iter(ev))]
-    except Exception as exc:
-        print(f"  LightGBM failed: {exc}", flush=True)
-
-    try:
+            model = lgb.LGBMClassifier(**common).fit(Xtr, ytr)
+            get = lambda t: model.predict_proba(Xte, num_iteration=t)
+    elif name == "XGBoost":
         import xgboost as xgb
-        common = dict(n_estimators=STEPS, learning_rate=0.05, max_depth=6,
-                      subsample=0.9, colsample_bytree=0.8, random_state=0,
+        common = dict(n_estimators=int(fit_n), learning_rate=0.05, max_depth=6,
+                      subsample=0.9, colsample_bytree=0.8, random_state=SEED,
                       n_jobs=1, tree_method="hist")
         if ds.task == "regression":
-            m = xgb.XGBRegressor(eval_metric="rmse", **common)
-            m.fit(Xtr, ytr, eval_set=[(Xval, yval)], verbose=False)
-            out["XGBoost"] = m.evals_result()["validation_0"]["rmse"]
+            model = xgb.XGBRegressor(**common).fit(Xtr, ytr)
+            get = lambda t: model.predict(Xte, iteration_range=(0, t))
         else:
-            evm = "logloss" if ds.n_classes == 2 else "mlogloss"
-            m = xgb.XGBClassifier(eval_metric=evm, **common)
-            m.fit(Xtr, ytr, eval_set=[(Xval, yval)], verbose=False)
-            out["XGBoost"] = m.evals_result()["validation_0"][evm]
-    except Exception as exc:
-        print(f"  XGBoost failed: {exc}", flush=True)
-    return out
-
-
-def histgb_curve(ds, Xtr, ytr, Xval, yval):
-    if ds.task == "regression":
-        m = HistGradientBoostingRegressor(
-            max_iter=STEPS, learning_rate=0.05, max_leaf_nodes=31,
-            early_stopping=False, random_state=0)
-        m.fit(Xtr, ytr)
-        preds = np.asarray([p for p in m.staged_predict(Xval)], float)
+            model = xgb.XGBClassifier(**common).fit(Xtr, ytr)
+            get = lambda t: model.predict_proba(Xte, iteration_range=(0, t))
     else:
-        m = HistGradientBoostingClassifier(
-            max_iter=STEPS, learning_rate=0.05, max_leaf_nodes=31,
-            early_stopping=False, random_state=0)
-        m.fit(Xtr, ytr)
-        preds = np.asarray([p for p in m.staged_predict_proba(Xval)], float)
-    return curve_metric(ds.task, yval, preds)
-
-
-def forest_curve(ds, Xtr, ytr, Xval, yval):
-    out = {}
-    for name, Cls in (("RandomForest", RandomForestClassifier if ds.task == "classification" else RandomForestRegressor),
-                      ("ExtraTrees", ExtraTreesClassifier if ds.task == "classification" else ExtraTreesRegressor)):
-        m = Cls(n_estimators=TREES, n_jobs=1, random_state=0)
-        m.fit(Xtr, ytr)
-        if ds.task == "regression":
-            P = np.stack([est.predict(Xval) for est in m.estimators_], axis=0)
-            norm = np.arange(1, TREES + 1, dtype=float)[:, None]
-            preds = np.cumsum(P, axis=0) / norm
+        raise ValueError(name)
+    ts = [int(t) for t in GRID if 0 < t <= fit_n]
+    if stop is not None and stop not in ts:
+        ts.append(stop)
+    for t in ts:
+        vals[t] = score_one(ds.task, yte, get(int(t)))
+    stop_val = vals[stop] if stop is not None else vals[max(vals)]
+    out = []
+    for t in GRID:
+        if stop is not None and t >= stop:
+            out.append(stop_val)
         else:
-            K = len(m.classes_)
-            stacked = []
-            for est in m.estimators_:
-                p = est.predict_proba(Xval)
-                full = np.zeros((len(Xval), K), dtype=float)
-                cols = np.searchsorted(m.classes_, est.classes_)
-                full[:, cols] = p
-                stacked.append(full)
-            P = np.stack(stacked, axis=0)
-            norm = np.arange(1, TREES + 1, dtype=float)[:, None, None]
-            preds = np.cumsum(P, axis=0) / norm
-        out[name] = curve_metric(ds.task, yval, preds)
-    return out
+            out.append(vals[int(t)])
+    return np.asarray(out, float)
 
 
-def static_models(ds, Xtr, ytr, Xval, yval):
-    out = {}
-    rng = np.random.default_rng(0)
+def histgb_curve(ds, Xtr, Xte, ytr, yte):
+    common = dict(max_iter=STEPS, learning_rate=0.05, max_leaf_nodes=31,
+                  early_stopping=True, validation_fraction=0.15,
+                  n_iter_no_change=80, random_state=SEED)
+    if ds.task == "regression":
+        model = HistGradientBoostingRegressor(**common).fit(Xtr, ytr)
+        gen = model.staged_predict(Xte)
+    else:
+        model = HistGradientBoostingClassifier(**common).fit(Xtr, ytr)
+        gen = model.staged_predict_proba(Xte)
+    vals = {0: initial_loss(ds, ytr, yte)}
+    total = 0
+    for t, pred in enumerate(gen, start=1):
+        total = t
+        if t % STRIDE == 0 or t == model.n_iter_:
+            vals[t] = score_one(ds.task, yte, pred)
+    last = max(vals)
+    freeze = last < STEPS
+    out = []
+    for t in GRID:
+        tt = int(t)
+        if freeze and tt >= last:
+            out.append(vals[last])
+        else:
+            out.append(vals[tt])
+    return np.asarray(out, float)
+
+
+def forest_curve(ds, name, Xtr, Xte, ytr, yte):
+    Cls = (RandomForestClassifier if ds.task == "classification" else RandomForestRegressor)
+    if name == "ExtraTrees":
+        Cls = (ExtraTreesClassifier if ds.task == "classification" else ExtraTreesRegressor)
+    model = Cls(n_estimators=TREES, n_jobs=1, random_state=SEED).fit(Xtr, ytr)
+    if ds.task == "regression":
+        P = np.stack([est.predict(Xte) for est in model.estimators_], axis=0)
+        norm = np.arange(1, TREES + 1, dtype=float)[:, None]
+        preds = np.cumsum(P, axis=0) / norm
+    else:
+        K = len(model.classes_)
+        stacked = []
+        for est in model.estimators_:
+            p = est.predict_proba(Xte)
+            full = np.zeros((len(Xte), K), dtype=float)
+            cols = np.searchsorted(model.classes_, est.classes_)
+            full[:, cols] = p
+            stacked.append(full)
+        P = np.stack(stacked, axis=0)
+        norm = np.arange(1, TREES + 1, dtype=float)[:, None, None]
+        preds = np.cumsum(P, axis=0) / norm
+    mets = curve_metric(ds.task, yte, preds)
+    vals = {0: initial_loss(ds, ytr, yte)}
+    for t in range(1, TREES + 1):
+        vals[t] = float(mets[t - 1])
+    out = []
+    for t in GRID:
+        tt = int(t)
+        out.append(vals[min(tt, TREES)])
+    return np.asarray(out, float)
+
+
+def static_fold_loss(ds, Xtr, Xte, ytr, yte, seed):
+    rng = np.random.default_rng(seed)
     if len(ytr) > STATIC_CAP:
         idx = rng.choice(len(ytr), STATIC_CAP, replace=False)
     else:
         idx = np.arange(len(ytr))
     Xs, ys = Xtr[idx], ytr[idx]
+    out = {}
     if ds.task == "regression":
         mdl = make_pipeline(StandardScaler(), Ridge(alpha=1.0)).fit(Xs, ys)
-        out["Linear"] = score_one(ds.task, yval, mdl.predict(Xval))
+        out["Linear"] = score_one(ds.task, yte, mdl.predict(Xte))
         mdl = make_pipeline(StandardScaler(), SVR(C=10.0, gamma="scale")).fit(Xs, ys)
-        out["SVM"] = score_one(ds.task, yval, mdl.predict(Xval))
+        out["SVM"] = score_one(ds.task, yte, mdl.predict(Xte))
         mdl = make_pipeline(StandardScaler(), KNeighborsRegressor(n_neighbors=10, weights="distance")).fit(Xs, ys)
-        out["KNN"] = score_one(ds.task, yval, mdl.predict(Xval))
+        out["KNN"] = score_one(ds.task, yte, mdl.predict(Xte))
     else:
         mdl = make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=2000)).fit(Xs, ys)
-        out["Linear"] = score_one(ds.task, yval, mdl.predict_proba(Xval))
-        mdl = make_pipeline(StandardScaler(), SVC(C=10.0, gamma="scale", probability=True, random_state=0)).fit(Xs, ys)
-        out["SVM"] = score_one(ds.task, yval, mdl.predict_proba(Xval))
+        out["Linear"] = score_one(ds.task, yte, mdl.predict_proba(Xte))
+        mdl = make_pipeline(StandardScaler(), SVC(C=10.0, gamma="scale", probability=True, random_state=SEED)).fit(Xs, ys)
+        out["SVM"] = score_one(ds.task, yte, mdl.predict_proba(Xte))
         mdl = make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=10, weights="distance")).fit(Xs, ys)
-        out["KNN"] = score_one(ds.task, yval, mdl.predict_proba(Xval))
+        out["KNN"] = score_one(ds.task, yte, mdl.predict_proba(Xte))
     return out
 
 
-def compute_one(name):
+def compute_one(name, meta_path):
     t0 = time.time()
-    print(f"[curves] {name}", flush=True)
+    print(f"[cv-curves] {name}", flush=True)
+    with open(meta_path) as fh:
+        meta = json.load(fh)[name]
     ds = load_dataset(name)
-    Xtr, Xval, ytr, yval = split_fixed(ds)
-    curves = {"Pelmeni": pelmeni_curve(ds, Xtr, ytr, Xval, yval)}
-    curves.update(boosting_curves(ds, Xtr, ytr, Xval, yval))
-    curves["HistGB"] = histgb_curve(ds, Xtr, ytr, Xval, yval)
-    curves.update(forest_curve(ds, Xtr, ytr, Xval, yval))
-    refs = static_models(ds, Xtr, ytr, Xval, yval)
-    out = {"task": ds.task, "curves": {k: [float(x) for x in v] for k, v in curves.items()},
-           "refs": {k: float(v) for k, v in refs.items()}}
-    print(f"[curves] {name} done in {time.time() - t0:.1f}s", flush=True)
+    folds = int(meta["folds"])
+    curves = {m: [] for m in CURVE_MODELS}
+    static = {m: [] for m in STATIC_MODELS}
+    for fold in range(folds):
+        Xtr, Xte, ytr, yte, Xin, yin = fold_data(ds, fold)
+        curves["Pelmeni"].append(pelmeni_fold_curve(
+            ds, Xtr, Xte, ytr, yte, Xin, yin, meta["Pelmeni"][fold], fold))
+        for base in ("CatBoost", "LightGBM", "XGBoost"):
+            curves[base].append(baseline_curve(
+                ds, base, Xtr, Xte, ytr, yte, meta["best_iters"][base][fold]))
+        curves["HistGB"].append(histgb_curve(ds, Xtr, Xte, ytr, yte))
+        curves["RandomForest"].append(forest_curve(ds, "RandomForest", Xtr, Xte, ytr, yte))
+        curves["ExtraTrees"].append(forest_curve(ds, "ExtraTrees", Xtr, Xte, ytr, yte))
+        st = static_fold_loss(ds, Xtr, Xte, ytr, yte, SEED)
+        for m in STATIC_MODELS:
+            static[m].append(st[m])
+        print(f"[cv-curves] {name} fold {fold + 1}/{folds}", flush=True)
+    out = {"task": ds.task,
+           "curves": {m: [float(x) for x in np.mean(v, axis=0)] for m, v in curves.items()},
+           "refs": {m: float(np.mean(v)) for m, v in static.items()}}
+    print(f"[cv-curves] {name} done in {time.time() - t0:.1f}s", flush=True)
     return name, out
 
 
 def plot_curves(all_curves, out_path):
-    fig, axes = plt.subplots(4, 4, figsize=(19.4, 12.6))
+    fig, axes = plt.subplots(4, 4, figsize=(19.4, 12.8))
     for ax, name in zip(axes.ravel(), DATASETS):
         d = all_curves[name]
         task = d["task"]
@@ -294,7 +407,7 @@ def plot_curves(all_curves, out_path):
             if model not in d["curves"]:
                 continue
             y = np.asarray(d["curves"][model], float)
-            ax.plot(np.arange(len(y)), y, color=COLORS[model], ls=STYLES[model],
+            ax.plot(GRID, y, color=COLORS[model], ls=STYLES[model],
                     lw=WIDTHS[model], alpha=0.95, zorder=10 if model == "Pelmeni" else 3)
         for model in STATIC_MODELS:
             if model not in d["refs"]:
@@ -307,19 +420,19 @@ def plot_curves(all_curves, out_path):
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.yaxis.set_minor_formatter(NullFormatter())
         ax.set_xlabel("step", fontsize=8)
-        ax.set_ylabel("val RMSE" if task == "regression" else "val LogLoss", fontsize=8)
+        ax.set_ylabel("CV RMSE" if task == "regression" else "CV LogLoss", fontsize=8)
         ax.tick_params(labelsize=7)
         ax.grid(alpha=0.22)
     handles = [Line2D([0], [0], color=COLORS[m], ls=STYLES[m], lw=WIDTHS[m], label=m)
                for m in ALL_MODELS]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, 0.945),
                ncol=5, frameon=False, fontsize=10.5)
-    fig.suptitle("Validation loss vs step: Pelmeni and all baselines",
+    fig.suptitle("Cross-validated loss vs step: Pelmeni and all baselines",
                  fontsize=15, fontweight="bold", y=0.985)
-    fig.text(0.5, 0.012,
-             "Fixed train/val split (random_state=0/7), 500 steps for boosting models and "
-             f"{TREES} trees for RF/ExtraTrees; horizontal lines = static models"
-             + f" (SVM/KNN trained on <= {STATIC_CAP} rows).",
+    fig.text(0.5, 0.015,
+             "Same outer folds as honest nested CV (seed 42; 5 folds for n<1700, else 3); log y; "
+             "500 steps / 300 trees. Pelmeni uses the inner-selected config per fold; curves freeze "
+             "at inner-selected early stopping. Horizontal lines = static models.",
              ha="center", fontsize=8.5, color="0.35")
     fig.subplots_adjust(left=0.045, right=0.992, top=0.875, bottom=0.055,
                         wspace=0.17, hspace=0.30)
@@ -332,6 +445,7 @@ def plot_curves(all_curves, out_path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="figures/val_loss_vs_step.png")
+    ap.add_argument("--meta", default=os.path.join(os.path.dirname(__file__), "cv_curve_meta.json"))
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--datasets", default=",".join(DATASETS))
     args = ap.parse_args()
@@ -339,11 +453,11 @@ def main():
     all_curves = {}
     if args.workers <= 1:
         for name in names:
-            key, val = compute_one(name)
+            key, val = compute_one(name, args.meta)
             all_curves[key] = val
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
-            futs = {pool.submit(compute_one, name): name for name in names}
+            futs = {pool.submit(compute_one, name, args.meta): name for name in names}
             for fut in as_completed(futs):
                 key, val = fut.result()
                 all_curves[key] = val

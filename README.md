@@ -55,11 +55,11 @@ pred = reg.predict(X_test)
 
 ![Pelmeni vs best rival](figures/model_comparison.png)
 
-## Validation loss по шагам
+## CV loss по шагам
 
-Все 10 моделей на одном фиксированном train/val split: 500 шагов бустинга, 300 деревьев для RF/ExtraTrees, горизонтальные линии — статические Linear/SVM/KNN; лог-шкала по loss. Это иллюстрация оптимизации, не nested-CV и не test-метрики.
+Те же outer-фолды, что в честном nested CV (seed 42; 5 фолдов при n<1700, иначе 3): средний loss на отложенном фолде по шагам, лог-шкала. 500 шагов бустинга / 300 деревьев RF и ExtraTrees; после inner-выбранной остановки кривая замораживается. Pelmeni использует inner-выбранный конфиг на каждом фолде (на wine это `linear_path`, поэтому линия плоская), горизонтали — статические Linear/SVM/KNN.
 
-![Validation loss vs step](figures/val_loss_vs_step.png)
+![CV loss vs step](figures/val_loss_vs_step.png)
 
 ## Как пельмень лепит аппроксимацию
 
