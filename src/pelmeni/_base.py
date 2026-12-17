@@ -31,6 +31,7 @@ _COMMON = dict(
     asym=False,
     multiclass_shared=False,
     re_solve_inner=False,
+    smooth_reg=0.0,
     center_bump=False,
     tree_aggregate="best",
     line_search=False,
@@ -117,6 +118,8 @@ class _PelmeniWrapper:
                 raise NotImplementedError("spline_base is CPU-only")
             params.pop("spline_knots", None)
             params.pop("re_solve_inner", None)
+            if params.pop("smooth_reg", 0.0):
+                raise NotImplementedError("smooth_reg is CPU-only")
             if params.pop("split_strength", 0.0):
                 raise NotImplementedError("split_strength is CPU-only")
             if tree_type == "simplex":
@@ -132,6 +135,7 @@ class _PelmeniWrapper:
         params.pop("spline_knots", None)
         params.pop("split_strength", None)
         params.pop("re_solve_inner", None)
+        params.pop("smooth_reg", None)
         from .model import PelmeniCore
         return PelmeniCore(loss=loss, device="cpu", **params)
 

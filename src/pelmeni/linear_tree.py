@@ -102,8 +102,30 @@ class SimplexTree:
 
 
 
+_LAPLACIANS = {}
+
+
+def _hypercube_laplacian(D: int) -> np.ndarray:
+    'Graph Laplacian of the D-dimensional hypercube.'
+    if D in _LAPLACIANS:
+        return _LAPLACIANS[D]
+    L = 1 << D
+    Lap = np.zeros((L, L), dtype=np.float64)
+    for bit in range(D):
+        step = 1 << bit
+        for s in range(L):
+            if not (s & step):
+                t = s | step
+                Lap[s, s] += 1.0
+                Lap[t, t] += 1.0
+                Lap[s, t] -= 1.0
+                Lap[t, s] -= 1.0
+    _LAPLACIANS[D] = Lap
+    return Lap
+
+
 def _solve_leaf_pl(masks: np.ndarray, lam: np.ndarray, g: np.ndarray, h: np.ndarray,
-                   L: int, lam_reg: float) -> np.ndarray:
+                   L: int, lam_reg: float, smooth_reg: float = 0.0) -> np.ndarray:
     n, K = masks.shape
     M = np.zeros((L, L), dtype=np.float64)
     flat = M.reshape(-1)
@@ -118,8 +140,12 @@ def _solve_leaf_pl(masks: np.ndarray, lam: np.ndarray, g: np.ndarray, h: np.ndar
     for a in range(K):
         rhs += np.bincount(masks[:, a], weights=lam[:, a] * g, minlength=L)
     rhs = -rhs
-    if lam_reg > 0.0:
-        M.flat[:: L + 1] += lam_reg
+    if smooth_reg > 0.0:
+        D = L.bit_length() - 1
+        M += (smooth_reg / max(D, 1)) * _hypercube_laplacian(D)
+    if lam_reg > 0.0 or smooth_reg > 0.0:
+        if lam_reg > 0.0:
+            M.flat[:: L + 1] += lam_reg
         try:
             cf = cho_factor(M, lower=True, check_finite=False)
             return cho_solve(cf, rhs, check_finite=False)
@@ -471,6 +497,7 @@ def optimize_tree_pl_multi(
     h_min: float, h_max: float, n_outer: int = 1, n_inner: int = 4,
     lr_gate: float = 0.05, proj: Optional[np.ndarray] = None,
     oblique_lr: float = 0.0, oblique_decay: float = 0.0,
+    smooth_reg: float = 0.0,
 ):
     'Shared-gate multi-output CPWL tree.'
     D = len(feat)
@@ -498,7 +525,7 @@ def optimize_tree_pl_multi(
     def solve_w(masks_, lam_w_):
         W = np.empty((L, K), dtype=np.float64)
         for k in range(K):
-            W[:, k] = _solve_leaf_pl(masks_, lam_w_, Gmat[:, k], Hmat[:, k], L, lam)
+            W[:, k] = _solve_leaf_pl(masks_, lam_w_, Gmat[:, k], Hmat[:, k], L, lam, smooth_reg=smooth_reg)
         return W
 
     def eval_t(W, lam_w_, masks_):
@@ -592,6 +619,7 @@ def optimize_tree_pl(
     asym: bool = False,
     bump: bool = False,
     re_solve_inner: bool = False,
+    smooth_reg: float = 0.0,
 ):
     D = len(feat)
     L = 1 << D
@@ -615,7 +643,7 @@ def optimize_tree_pl(
             return w_full, a_
         if use_affine:
             return _solve_leaf_pl_aug(masks_, lam_w_, Xs_, g, h, L, lam, lam_aff)
-        return _solve_leaf_pl(masks_, lam_w_, g, h, L, lam), None
+        return _solve_leaf_pl(masks_, lam_w_, g, h, L, lam, smooth_reg=smooth_reg), None
 
     def obj_of(T_, w_, a_):
         return _aug_quad_obj(None, None, None, T_, g, h, w_, a_, lam, lam_aff)
@@ -764,6 +792,7 @@ class PelmeniPLCore:
         asym: bool = False,
         multiclass_shared: bool = False,
         re_solve_inner: bool = False,
+        smooth_reg: float = 0.0,
         center_bump: bool = False,
         tree_aggregate: str = "best",
         line_search: bool = False,
@@ -810,6 +839,7 @@ class PelmeniPLCore:
         self.asym = bool(asym)
         self.multiclass_shared = bool(multiclass_shared)
         self.re_solve_inner = bool(re_solve_inner)
+        self.smooth_reg = float(smooth_reg)
         self.center_bump = bool(center_bump)
         self.tree_aggregate = str(tree_aggregate)
         self.line_search = bool(line_search)
@@ -897,6 +927,7 @@ class PelmeniPLCore:
             proj=proj0, oblique_lr=self.oblique_lr, oblique_decay=self.oblique_decay,
             affine=self.affine, affine_lam=self.affine_lam, asym=self.asym,
             bump=self.center_bump, re_solve_inner=self.re_solve_inner,
+            smooth_reg=self.smooth_reg,
         )
         return tree, obj
 
@@ -939,6 +970,7 @@ class PelmeniPLCore:
             Xfit, Gfit, Hfit, feat, thr, logh, self.lam,
             self.h_min, self.h_max, self.n_outer, self.n_inner, self.lr_gate,
             proj=proj0, oblique_lr=self.oblique_lr, oblique_decay=self.oblique_decay,
+            smooth_reg=self.smooth_reg,
         )
         return tree
 

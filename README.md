@@ -28,28 +28,30 @@ reg = PelmeniRegressor(n_estimators=500, max_depth=6, huber_delta=5.0).fit(
 pred = reg.predict(X_test)
 ```
 
-## Черновые метрики (16 датасетов; подбор конфигов затронул test — нужен пересчёт)
+## Честный nested CV (16 датасетов; выбор только по inner-fold)
 
-**11/16 первых мест · 15/16 в топ-2 · средний rank 1.44 · среднее Pelmeni/лучший 1.004**
+**9/16 первых мест · 15/16 в топ-2 · средний rank 1.56**
 
-| датасет | Pelmeni | лучший соперник |
-|---|---:|---:|
-| adult | 0.2765 | XGBoost 0.2746 |
-| airfoil | 1.1868 | XGBoost 1.3583 |
-| breast_cancer | 0.0763 | CatBoost 0.0902 |
-| california | 0.4401 | CatBoost 0.4409 |
-| concrete | 3.9411 | CatBoost 3.9397 |
-| credit_g | 0.4858 | CatBoost 0.4889 |
-| diabetes | 54.8034 | Linear 54.8357 |
-| digits | 0.0581 | CatBoost 0.0735 |
-| energy | 0.5882 | CatBoost 0.9954 |
-| friedman1 | 1.0393 | CatBoost 1.0429 |
-| iris | 0.0769 | Linear 0.0785 |
-| kin8nm | 0.0846 | SVM 0.0865 |
-| magic | 0.2818 | CatBoost 0.2816 |
-| phoneme | 0.2387 | ExtraTrees 0.2307 |
-| spambase | 0.1335 | CatBoost 0.1304 |
-| wine | 0.0545 | Linear 0.0560 |
+| датасет | Pelmeni | лучший соперник | rank |
+|---|---:|---:|---:|
+| adult | 0.2771 | XGBoost 0.2746 | 4 |
+| airfoil | 1.1601 | XGBoost 1.3583 | 1 |
+| breast_cancer | 0.0784 | CatBoost 0.0902 | 1 |
+| california | 0.4392 | CatBoost 0.4409 | 1 |
+| concrete | 3.9876 | CatBoost 3.9397 | 2 |
+| credit_g | 0.4922 | CatBoost 0.4889 | 2 |
+| diabetes | 54.7705 | Linear 54.8357 | 1 |
+| digits | 0.0623 | CatBoost 0.0735 | 1 |
+| energy | 0.4951 | CatBoost 0.9954 | 1 |
+| friedman1 | 1.0502 | CatBoost 1.0429 | 2 |
+| iris | 0.0776 | Linear 0.0785 | 1 |
+| kin8nm | 0.0846 | SVM 0.0865 | 1 |
+| magic | 0.2816 | CatBoost 0.2816 | 2 |
+| phoneme | 0.2418 | ExtraTrees 0.2307 | 2 |
+| spambase | 0.1322 | CatBoost 0.1304 | 2 |
+| wine | 0.0547 | Linear 0.0560 | 1 |
+
+Пельмень не врёт: абсолютного 16/16 пока нет — не дожаты `adult`, `concrete`, `credit_g`, `friedman1`, `magic`, `phoneme`, `spambase`.
 
 ![Pelmeni vs best rival](figures/model_comparison.png)
 
