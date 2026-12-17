@@ -55,6 +55,12 @@ pred = reg.predict(X_test)
 
 ![Pelmeni vs best rival](figures/model_comparison.png)
 
+## Validation loss по шагам
+
+Все 10 моделей на одном фиксированном train/val split: 500 шагов бустинга, 300 деревьев для RF/ExtraTrees, горизонтальные линии — статические Linear/SVM/KNN; лог-шкала по loss. Это иллюстрация оптимизации, не nested-CV и не test-метрики.
+
+![Validation loss vs step](figures/val_loss_vs_step.png)
+
 ## Как пельмень лепит аппроксимацию
 
 ![Approximation gallery](figures/approx_gallery.png)
