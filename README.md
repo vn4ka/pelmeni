@@ -8,7 +8,7 @@
 ## Установка
 
 ```bash
-pip install git+https://github.com/<твой-ник>/pelmeni.git
+pip install git+https://github.com/vn4ka/pelmeni.git
 pip install "pelmeni[gpu] @ git+https://github.com/<твой-ник>/pelmeni.git"
 ```
 
