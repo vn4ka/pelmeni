@@ -3,10 +3,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import numpy as np
 from sklearn.model_selection import StratifiedKFold, KFold, train_test_split
 from pelmeni.datasets import load_dataset
-from pelmeni.metrics import compute_metric
-from pelmeni.v1.benchmark import _linear_only, P_REGRESSION, P_BINARY, P_MULTICLASS
-from pelmeni.v1.classifier import PelmeniClassifier
-from pelmeni.v1.regressor import PelmeniRegressor
+from pelmeni.benchmark import compute_metric, _linear_only, P_REGRESSION, P_BINARY, P_MULTICLASS
+from pelmeni.classifier import PelmeniClassifier
+from pelmeni.regressor import PelmeniRegressor
 
 DATASETS = ["adult", "airfoil", "breast_cancer", "california", "concrete",
             "credit_g", "diabetes", "digits", "energy", "friedman1", "iris",

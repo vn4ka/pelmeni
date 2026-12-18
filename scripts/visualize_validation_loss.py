@@ -31,10 +31,10 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, SVR
 
-from pelmeni.v1.benchmark import _linear_only
-from pelmeni.v1.classifier import PelmeniClassifier
+from pelmeni.benchmark import _linear_only
+from pelmeni.classifier import PelmeniClassifier
 from pelmeni.datasets import DISPLAY_NAMES, load_dataset
-from pelmeni.v1.regressor import PelmeniRegressor
+from pelmeni.regressor import PelmeniRegressor
 
 warnings.filterwarnings("ignore")
 

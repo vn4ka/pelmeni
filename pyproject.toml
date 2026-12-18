@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pelmeni"
-version = "0.2.0"
-description = "Pelmeni v1 piecewise-linear trees and v2 memory-augmented spline networks"
+version = "0.1.0"
+description = "Piecewise-Linear Ensemble of Mildly Egregious Nonlinear Interpolators"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
@@ -13,7 +13,6 @@ dependencies = [
     "scipy>=1.9",
     "scikit-learn>=1.2",
     "pandas>=1.5",
-    "torch>=2.0",
 ]
 
 [project.optional-dependencies]

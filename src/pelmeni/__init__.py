@@ -1,15 +1,9 @@
-'Pelmeni: v1 piecewise-linear trees and v2 memory-augmented spline networks.'
+'Pelmeni: piecewise-linear boosting dumplings.'
 
-from .v1 import (
-    PelmeniCore,
-    PelmeniPLCore,
-    SoftObliviousTree,
-    SimplexTree,
-    make_quantile_bins,
-    PelmeniClassifier,
-    PelmeniRegressor,
-)
-from .v2 import PiecewiseLinearEncoder, VarenikClassifier, VarenikRegressor
+from .model import PelmeniCore, SoftObliviousTree, make_quantile_bins
+from .linear_tree import PelmeniPLCore, SimplexTree
+from .classifier import PelmeniClassifier
+from .regressor import PelmeniRegressor
 
 __all__ = [
     "PelmeniCore",
@@ -19,19 +13,16 @@ __all__ = [
     "make_quantile_bins",
     "PelmeniClassifier",
     "PelmeniRegressor",
-    "PiecewiseLinearEncoder",
-    "VarenikClassifier",
-    "VarenikRegressor",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
 
 
 def __getattr__(name):
     if name in ("PelmeniCoreGPU", "PelmeniPLCoreGPU"):
         if name == "PelmeniCoreGPU":
-            from .v1.gpu import PelmeniCoreGPU
+            from .gpu import PelmeniCoreGPU
             return PelmeniCoreGPU
-        from .v1.gpu_pl import PelmeniPLCoreGPU
+        from .gpu_pl import PelmeniPLCoreGPU
         return PelmeniPLCoreGPU
     raise AttributeError(name)
