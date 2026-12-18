@@ -10,7 +10,7 @@ import warnings
 
 import numpy as np
 
-from .datasets import load_dataset
+from ..datasets import load_dataset
 from .benchmark import compute_metric, pelmeni_portfolio
 
 warnings.filterwarnings("ignore")

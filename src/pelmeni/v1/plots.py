@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from .datasets import DISPLAY_NAMES
+from ..datasets import DISPLAY_NAMES
 
 COLORS = {"Pelmeni": "#d62728", "CatBoost": "#1f77b4", "LightGBM": "#2ca02c", "XGBoost": "#9467bd"}
 STYLES = {"Pelmeni": "-", "CatBoost": "-", "LightGBM": "-", "XGBoost": "-"}
